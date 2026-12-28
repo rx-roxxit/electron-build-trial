@@ -1,0 +1,10 @@
+{
+  "description": "Minimal smoke steps for faulty app checks (add note and close)",
+  "steps": [
+    { "action": "waitForText", "text": "Quick Notes" },
+    { "action": "type", "role": "textbox", "name": "Note text", "value": "Fault check note" },
+    { "action": "click", "role": "button", "name": "Add" },
+    { "action": "assertText", "text": "Fault check note", "present": true },
+    { "action": "close" }
+  ]
+}

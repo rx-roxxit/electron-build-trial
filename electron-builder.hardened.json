@@ -1,0 +1,30 @@
+{
+  "appId": "com.example.quicknotes.hardened",
+  "productName": "QuickNotesHardened",
+  "directories": {
+    "app": "sample-app",
+    "output": "dist-hardened"
+  },
+  "files": [
+    "**/*"
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "electronFuses": {
+    "runAsNode": false,
+    "enableCookieEncryption": true,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "onlyLoadAppFromAsar": true
+  },
+  "win": {
+    "target": [
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "signAndEditExecutable": false
+  }
+}

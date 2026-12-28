@@ -1,0 +1,415 @@
+name: desktop-trial
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner info
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-out | Out-Null
+          $info = [ordered]@{
+            os = "windows"
+            runnerOs = $env:RUNNER_OS
+            runnerArch = $env:RUNNER_ARCH
+            imageOs = $env:ImageOS
+            imageVersion = $env:ImageVersion
+            node = (node -v)
+            pnpm = (pnpm -v)
+          }
+          $info | ConvertTo-Json | Set-Content -Path ci-out/runner.json -Encoding utf8
+
+      - name: Build Windows installer (unsigned NSIS)
+        shell: pwsh
+        run: |
+          $eCache = Join-Path $env:RUNNER_TEMP "cache/electron"
+          $ebCache = Join-Path $env:RUNNER_TEMP "cache/electron-builder"
+          New-Item -ItemType Directory -Force -Path $eCache, $ebCache | Out-Null
+          $env:electron_config_cache = $eCache
+          $env:ELECTRON_CONFIG_CACHE = $eCache
+          $env:ELECTRON_CACHE = $eCache
+          $env:ELECTRON_BUILDER_CACHE = $ebCache
+          $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          node scripts/build.mjs
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          if ($code -ne 0) { exit $code }
+          $installers = @(Get-ChildItem -Path dist -File -Filter "*.exe" | ForEach-Object {
+            [ordered]@{ name = $_.Name; bytes = $_.Length }
+          })
+          $meta = [ordered]@{
+            buildSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 2)
+            installers = $installers
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path ci-out/installers.json -Encoding utf8
+          Get-Content ci-out/installers.json
+
+      - name: Inspect Authenticode signature
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem -Path dist -File -Filter "*.exe" | Select-Object -First 1).FullName
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          $out = [ordered]@{
+            file = (Split-Path -Leaf $exe)
+            status = $sig.Status.ToString()
+            statusMessage = $sig.StatusMessage
+            hasSigner = ($null -ne $sig.SignerCertificate)
+          }
+          $out | ConvertTo-Json | Set-Content -Path ci-out/signature.json -Encoding utf8
+          Get-Content ci-out/signature.json
+
+      - name: Install silently, run driver, uninstall, check leftovers
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem -Path dist -File -Filter "*.exe" | Select-Object -First 1).FullName
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\QuickNotes"
+          $installLog = @()
+
+          $swI = [System.Diagnostics.Stopwatch]::StartNew()
+          $proc = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
+          $swI.Stop()
+          $installLog += "install_exit=$($proc.ExitCode)"
+          $installLog += "install_seconds=$([math]::Round($swI.Elapsed.TotalSeconds, 2))"
+          $installLog += "default_install_dir_exists=$(Test-Path $installDir)"
+
+          if (-not (Test-Path $installDir)) {
+            $alt = Get-ChildItem -Path $env:LOCALAPPDATA, "C:\Program Files" -Recurse -Depth 3 -Filter "QuickNotes.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($alt) {
+              $installDir = $alt.DirectoryName
+              $installLog += "found_alt_dir=$installDir"
+            }
+          }
+
+          $installedExe = Join-Path $installDir "QuickNotes.exe"
+          $installLog += "installed_exe_exists=$(Test-Path $installedExe)"
+
+          New-Item -ItemType Directory -Force -Path ci-out/nsis | Out-Null
+          $driverExit = 2
+          if (Test-Path $installedExe) {
+            node look/look.mjs --app $installedExe --steps look/steps.sample.json --out ci-out/nsis --timeout 60000
+            $driverExit = $LASTEXITCODE
+          }
+          $installLog += "driver_exit=$driverExit"
+
+          $uninstaller = Get-ChildItem -Path $installDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($uninstaller) {
+            $swU = [System.Diagnostics.Stopwatch]::StartNew()
+            $uProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S", "_?=$installDir" -Wait -PassThru
+            $swU.Stop()
+            $installLog += "uninstall_exit=$($uProc.ExitCode)"
+            $installLog += "uninstall_seconds=$([math]::Round($swU.Elapsed.TotalSeconds, 2))"
+            Start-Sleep -Seconds 2
+          } else {
+            $installLog += "uninstall_exit=MISSING_UNINSTALLER"
+          }
+
+          $leftovers = [ordered]@{
+            installDirExists = (Test-Path $installDir)
+            installDirContents = if (Test-Path $installDir) { @(Get-ChildItem -Recurse $installDir | ForEach-Object { $_.FullName.Replace($env:USERPROFILE, "<user>") }) } else { @() }
+            appDataQuickNotesExists = (Test-Path (Join-Path $env:APPDATA "quick-notes"))
+            localAppDataUpdaterExists = (Test-Path (Join-Path $env:LOCALAPPDATA "quicknotes-updater"))
+            desktopShortcutExists = (Test-Path (Join-Path ([Environment]::GetFolderPath("Desktop")) "QuickNotes.lnk"))
+            startMenuShortcutExists = (Test-Path (Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs\QuickNotes.lnk"))
+            uninstallRegKey = @(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match "QuickNotes" } | Select-Object -ExpandProperty DisplayName)
+          }
+          $leftovers | ConvertTo-Json -Depth 4 | Set-Content -Path ci-out/leftovers.json -Encoding utf8
+          $installLog | Set-Content -Path ci-out/install.log -Encoding utf8
+          Get-Content ci-out/install.log
+          Get-Content ci-out/leftovers.json
+          if ($driverExit -ne 0) { exit $driverExit }
+
+      - name: Upload results only (no installers)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-windows
+          path: ci-out/
+          retention-days: 7
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner info
+        run: |
+          mkdir -p ci-out
+          node -e '
+            const fs = require("fs");
+            const os = require("os");
+            const cp = require("child_process");
+            const sw = (() => { try { return cp.execSync("sw_vers -productVersion").toString().trim(); } catch { return ""; } })();
+            fs.writeFileSync("ci-out/runner.json", JSON.stringify({
+              os: "macos",
+              runnerOs: process.env.RUNNER_OS,
+              runnerArch: process.env.RUNNER_ARCH,
+              imageOs: process.env.ImageOS,
+              imageVersion: process.env.ImageVersion,
+              macOSVersion: sw,
+              arch: os.arch(),
+              node: process.version
+            }, null, 2));
+          '
+          cat ci-out/runner.json
+
+      - name: Build macOS installer (unsigned DMG)
+        run: |
+          export electron_config_cache="$RUNNER_TEMP/cache/electron"
+          export ELECTRON_CONFIG_CACHE="$electron_config_cache"
+          export ELECTRON_CACHE="$electron_config_cache"
+          export ELECTRON_BUILDER_CACHE="$RUNNER_TEMP/cache/electron-builder"
+          export CSC_IDENTITY_AUTO_DISCOVERY="false"
+          mkdir -p "$electron_config_cache" "$ELECTRON_BUILDER_CACHE"
+          START=$(date +%s)
+          node scripts/build.mjs
+          END=$(date +%s)
+          BUILD_SEC=$((END - START))
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const files = fs.readdirSync("dist").filter(f => f.endsWith(".dmg") || f.endsWith(".zip")).map(f => ({
+              name: f,
+              bytes: fs.statSync(path.join("dist", f)).size
+            }));
+            fs.writeFileSync("ci-out/installers.json", JSON.stringify({
+              buildSeconds: Number(process.argv[1]),
+              installers: files
+            }, null, 2));
+          ' "$BUILD_SEC"
+          cat ci-out/installers.json
+
+      - name: Mount DMG, inspect signature/Gatekeeper, install, run driver, uninstall, check leftovers
+        run: |
+          set +e
+          DMG=$(ls dist/*.dmg | head -n 1)
+          MOUNT_DIR="/Volumes/QuickNotesTrial"
+          hdiutil attach "$DMG" -nobrowse -mountpoint "$MOUNT_DIR" | tee ci-out/install.log
+          cp -R "$MOUNT_DIR/QuickNotes.app" /Applications/QuickNotes.app
+          INSTALL_RC=$?
+          echo "install_cp_exit=$INSTALL_RC" >> ci-out/install.log
+          hdiutil detach "$MOUNT_DIR" >> ci-out/install.log 2>&1
+
+          {
+            echo "=== codesign ==="
+            codesign -dv --verbose=4 /Applications/QuickNotes.app 2>&1
+            echo "codesign_exit=$?"
+            echo "=== spctl (unquarantined) ==="
+            spctl --assess --type execute -vv /Applications/QuickNotes.app 2>&1
+            echo "spctl_unquarantined_exit=$?"
+            echo "=== spctl (simulated browser quarantine) ==="
+            cp -R /Applications/QuickNotes.app /tmp/QuickNotesQ.app
+            xattr -w com.apple.quarantine "0083;00000000;Safari;" /tmp/QuickNotesQ.app
+            spctl --assess --type execute -vv /tmp/QuickNotesQ.app 2>&1
+            echo "spctl_quarantined_exit=$?"
+            rm -rf /tmp/QuickNotesQ.app
+          } > ci-out/signature.txt 2>&1
+          cat ci-out/signature.txt
+
+          mkdir -p ci-out/dmg
+          node look/look.mjs --app /Applications/QuickNotes.app --steps look/steps.sample.json --out ci-out/dmg --timeout 60000
+          DRIVER_RC=$?
+          echo "driver_exit=$DRIVER_RC" >> ci-out/install.log
+
+          rm -rf /Applications/QuickNotes.app
+          echo "uninstall_rm_exit=$?" >> ci-out/install.log
+
+          {
+            echo "app_exists=$(test -e /Applications/QuickNotes.app && echo true || echo false)"
+            echo "app_support_exists=$(test -e "$HOME/Library/Application Support/quick-notes" && echo true || echo false)"
+            echo "prefs_plist_exists=$(test -e "$HOME/Library/Preferences/com.example.quicknotes.plist" && echo true || echo false)"
+            echo "caches_exists=$(test -e "$HOME/Library/Caches/com.example.quicknotes" && echo true || echo false)"
+            echo "logs_exists=$(test -e "$HOME/Library/Logs/QuickNotes" && echo true || echo false)"
+          } > ci-out/leftovers.txt
+          cat ci-out/install.log
+          cat ci-out/leftovers.txt
+          exit $DRIVER_RC
+
+      - name: Upload results only (no installers)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-macos
+          path: ci-out/
+          retention-days: 7
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner info
+        run: |
+          mkdir -p ci-out
+          node -e '
+            const fs = require("fs");
+            const os = require("os");
+            const cp = require("child_process");
+            const lsb = (() => { try { return cp.execSync("lsb_release -ds").toString().trim(); } catch { return ""; } })();
+            const hasXvfb = (() => { try { cp.execSync("which xvfb-run"); return true; } catch { return false; } })();
+            fs.writeFileSync("ci-out/runner.json", JSON.stringify({
+              os: "linux",
+              runnerOs: process.env.RUNNER_OS,
+              runnerArch: process.env.RUNNER_ARCH,
+              imageOs: process.env.ImageOS,
+              imageVersion: process.env.ImageVersion,
+              distro: lsb,
+              hasXvfb,
+              arch: os.arch(),
+              node: process.version
+            }, null, 2));
+          '
+          cat ci-out/runner.json
+
+      - name: Build Linux installers (AppImage and deb)
+        run: |
+          export electron_config_cache="$RUNNER_TEMP/cache/electron"
+          export ELECTRON_CONFIG_CACHE="$electron_config_cache"
+          export ELECTRON_CACHE="$electron_config_cache"
+          export ELECTRON_BUILDER_CACHE="$RUNNER_TEMP/cache/electron-builder"
+          export CSC_IDENTITY_AUTO_DISCOVERY="false"
+          mkdir -p "$electron_config_cache" "$ELECTRON_BUILDER_CACHE"
+          START=$(date +%s)
+          node scripts/build.mjs
+          END=$(date +%s)
+          BUILD_SEC=$((END - START))
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const files = fs.readdirSync("dist").filter(f => f.endsWith(".AppImage") || f.endsWith(".deb")).map(f => ({
+              name: f,
+              bytes: fs.statSync(path.join("dist", f)).size
+            }));
+            fs.writeFileSync("ci-out/installers.json", JSON.stringify({
+              buildSeconds: Number(process.argv[1]),
+              installers: files
+            }, null, 2));
+          ' "$BUILD_SEC"
+          cat ci-out/installers.json
+
+      - name: Install deb, run driver, uninstall, check leftovers, and probe AppImage
+        run: |
+          set +e
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y xvfb
+          fi
+          echo "=== UserNS AppArmor setting ===" > ci-out/install.log
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns >> ci-out/install.log 2>&1 || true
+
+          DEB=$(ls dist/*.deb | head -n 1)
+          sudo dpkg -i "$DEB" >> ci-out/install.log 2>&1
+          DPKG_RC=$?
+          echo "dpkg_install_exit=$DPKG_RC" >> ci-out/install.log
+          if [ $DPKG_RC -ne 0 ]; then
+            sudo apt-get install -f -y >> ci-out/install.log 2>&1
+            echo "apt_fix_exit=$?" >> ci-out/install.log
+          fi
+
+          DEB_BIN=$(dpkg -L quick-notes | grep -iE '^/opt/[^/]+/quick-?notes$' | head -n 1)
+          if [ -z "$DEB_BIN" ]; then
+            DEB_BIN=$(dpkg -L quick-notes | grep -E '^/opt/[^/]+/[^/]+$' | head -n 1)
+          fi
+          echo "deb_bin=$DEB_BIN" >> ci-out/install.log
+
+          mkdir -p ci-out/deb-sandbox ci-out/deb
+          xvfb-run -a node look/look.mjs --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb-sandbox --timeout 45000
+          DEB_SANDBOX_RC=$?
+          echo "deb_driver_with_sandbox_exit=$DEB_SANDBOX_RC" >> ci-out/install.log
+
+          if [ $DEB_SANDBOX_RC -eq 0 ]; then
+            cp -r ci-out/deb-sandbox/* ci-out/deb/
+            DEB_RC=0
+          else
+            xvfb-run -a node look/look.mjs --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb --timeout 60000 --no-sandbox
+            DEB_RC=$?
+            echo "deb_driver_no_sandbox_exit=$DEB_RC" >> ci-out/install.log
+          fi
+
+          sudo dpkg -r quick-notes >> ci-out/install.log 2>&1
+          echo "dpkg_remove_exit=$?" >> ci-out/install.log
+
+          {
+            echo "deb_opt_dir_exists=$(test -e /opt/QuickNotes && echo true || echo false)"
+            echo "deb_desktop_exists=$(test -e /usr/share/applications/quick-notes.desktop && echo true || echo false)"
+            echo "deb_config_dir_exists=$(test -e "$HOME/.config/quick-notes" && echo true || echo false)"
+            echo "dpkg_status=$(dpkg-query -W -f='${Status}' quick-notes 2>&1)"
+          } > ci-out/leftovers.txt
+
+          APPIMAGE=$(ls dist/*.AppImage | head -n 1)
+          chmod +x "$APPIMAGE"
+          echo "=== AppImage probe ===" >> ci-out/install.log
+          mkdir -p ci-out/appimage
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node look/look.mjs --app "$APPIMAGE" --steps look/steps.sample.json --out ci-out/appimage --timeout 60000 --no-sandbox
+          AI_RC=$?
+          echo "appimage_extract_and_run_exit=$AI_RC" >> ci-out/install.log
+          echo "appimage_direct_check:" >> ci-out/install.log
+          timeout 5 "$APPIMAGE" --version >> ci-out/install.log 2>&1
+          echo "appimage_direct_exit=$?" >> ci-out/install.log
+
+          cat ci-out/install.log
+          cat ci-out/leftovers.txt
+          exit $DEB_RC
+
+      - name: Upload results only (no installers)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-linux
+          path: ci-out/
+          retention-days: 7

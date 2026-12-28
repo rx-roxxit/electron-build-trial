@@ -1,0 +1,41 @@
+{
+  "description": "Full end-to-end check for Quick Notes sample app",
+  "steps": [
+    { "action": "waitForText", "text": "Quick Notes" },
+    { "action": "screenshot", "file": "01-initial.png" },
+    { "action": "type", "role": "textbox", "name": "Note text", "value": "First trial note" },
+    { "action": "click", "role": "button", "name": "Add" },
+    { "action": "assertText", "text": "First trial note", "present": true },
+    { "action": "screenshot", "file": "02-note-added.png" },
+    {
+      "action": "mockDialog",
+      "method": "showOpenDialog",
+      "tempFileName": "notes-import.txt",
+      "tempFileContent": "Imported line one\nImported line two\n",
+      "response": { "canceled": false }
+    },
+    { "action": "click", "role": "button", "name": "Import" },
+    { "action": "assertDialogCalled", "method": "showOpenDialog", "minCount": 1 },
+    { "action": "assertText", "text": "Imported line one", "present": true },
+    { "action": "assertText", "text": "Imported line two", "present": true },
+    { "action": "triggerMenu", "path": ["Notes", "Add Sample Note"] },
+    { "action": "assertText", "text": "Added from menu", "present": true },
+    { "action": "screenshot", "file": "03-imported-and-menu.png" },
+    { "action": "click", "role": "button", "name": "About" },
+    { "action": "switchWindow", "title": "About Quick Notes" },
+    { "action": "waitForText", "text": "Saved notes: 4" },
+    { "action": "screenshot", "file": "04-about-window.png" },
+    { "action": "closeWindow" },
+    { "action": "switchWindow", "title": "Quick Notes" },
+    {
+      "action": "mockDialog",
+      "method": "showMessageBox",
+      "response": { "response": 1, "checkboxChecked": false }
+    },
+    { "action": "click", "role": "button", "name": "Clear" },
+    { "action": "assertDialogCalled", "method": "showMessageBox", "minCount": 1 },
+    { "action": "assertText", "text": "No notes yet.", "present": true },
+    { "action": "screenshot", "file": "05-cleared.png" },
+    { "action": "close" }
+  ]
+}

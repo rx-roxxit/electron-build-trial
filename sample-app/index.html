@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'"
+    />
+    <title>Quick Notes</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <div>
+          <h1>Quick Notes</h1>
+          <p class="subtitle">Plain Electron notes sample app</p>
+        </div>
+        <div class="actions">
+          <button id="import-btn" type="button">Import</button>
+          <button id="about-btn" type="button">About</button>
+          <button id="clear-btn" type="button" class="danger">Clear</button>
+        </div>
+      </header>
+
+      <form id="note-form" class="composer">
+        <input
+          id="note-input"
+          type="text"
+          aria-label="Note text"
+          placeholder="Write a note..."
+          autocomplete="off"
+        />
+        <button id="add-btn" type="submit">Add</button>
+      </form>
+
+      <section class="list-section">
+        <div class="list-header">
+          <h2>Notes</h2>
+          <span id="count-badge" class="badge">0 notes</span>
+        </div>
+        <p id="empty-state" class="empty">No notes yet.</p>
+        <ul id="notes-list" class="notes-list"></ul>
+      </section>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

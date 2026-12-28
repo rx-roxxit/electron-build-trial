@@ -1,0 +1,8 @@
+{
+  "name": "quick-notes",
+  "version": "1.0.0",
+  "description": "Minimal plain Electron notes app for packaging and automation trials.",
+  "author": "trial <trial@example.invalid>",
+  "homepage": "https://example.invalid/quick-notes",
+  "main": "main.js"
+}

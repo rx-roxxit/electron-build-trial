@@ -1,0 +1,56 @@
+{
+  "appId": "com.example.quicknotes",
+  "productName": "QuickNotes",
+  "directories": {
+    "app": "sample-app",
+    "output": "dist"
+  },
+  "files": [
+    "**/*"
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "signAndEditExecutable": false
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true
+  },
+  "mac": {
+    "category": "public.app-category.productivity",
+    "identity": null,
+    "target": [
+      {
+        "target": "dmg",
+        "arch": ["arm64"]
+      }
+    ]
+  },
+  "dmg": {
+    "sign": false
+  },
+  "linux": {
+    "category": "Utility",
+    "maintainer": "trial <trial@example.invalid>",
+    "target": [
+      {
+        "target": "AppImage",
+        "arch": ["x64"]
+      },
+      {
+        "target": "deb",
+        "arch": ["x64"]
+      }
+    ]
+  }
+}
