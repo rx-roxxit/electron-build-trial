@@ -228,9 +228,10 @@ jobs:
       - name: Mount DMG, inspect signature/Gatekeeper, install, run driver, uninstall, check leftovers
         run: |
           set +e
-          DMG=$(ls dist/*.dmg | head -n 1)
+          if [ "$(uname -m)" = "arm64" ]; then DMG=$(ls dist/*-arm64.dmg); else DMG=$(ls dist/*.dmg | grep -v arm64); fi
+          echo "dmg=$DMG" > ci-out/install.log
           MOUNT_DIR="/Volumes/QuickNotesTrial"
-          hdiutil attach "$DMG" -nobrowse -mountpoint "$MOUNT_DIR" | tee ci-out/install.log
+          hdiutil attach "$DMG" -nobrowse -mountpoint "$MOUNT_DIR" | tee -a ci-out/install.log
           cp -R "$MOUNT_DIR/QuickNotes.app" /Applications/QuickNotes.app
           INSTALL_RC=$?
           echo "install_cp_exit=$INSTALL_RC" >> ci-out/install.log
@@ -240,6 +241,8 @@ jobs:
             echo "=== codesign ==="
             codesign -dv --verbose=4 /Applications/QuickNotes.app 2>&1
             echo "codesign_exit=$?"
+            codesign --verify --deep --strict /Applications/QuickNotes.app 2>&1
+            echo "codesign_verify_exit=$?"
             echo "=== spctl (unquarantined) ==="
             spctl --assess --type execute -vv /Applications/QuickNotes.app 2>&1
             echo "spctl_unquarantined_exit=$?"

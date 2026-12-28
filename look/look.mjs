@@ -611,8 +611,23 @@ function resolveAppTarget(appArg) {
   return { mode: 'binary', executablePath: absPath, args: [], cwd: path.dirname(absPath) };
 }
 
+// An AppImage is a small loader with the app packed behind it, so its file says nothing about Electron.
+function isAppImage(file) {
+  const head = Buffer.alloc(11);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, head, 0, head.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return head.toString('latin1', 1, 4) === 'ELF' && head.toString('latin1', 8, 10) === 'AI';
+}
+
 async function readInspectFuseState(executablePath) {
   try {
+    if (isAppImage(executablePath)) {
+      return { checked: false, isElectron: null, nodeCliInspectEnabled: null, runAsNodeEnabled: null };
+    }
     const fuses = await import('@electron/fuses');
     if (!fuses.getCurrentFuseWire || !fuses.FuseV1Options || !fuses.FuseState) {
       return { checked: false, isElectron: null, nodeCliInspectEnabled: null, runAsNodeEnabled: null };
