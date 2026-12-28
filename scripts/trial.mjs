@@ -74,9 +74,25 @@ const outBase = path.join(
 );
 fs.mkdirSync(outBase, { recursive: true });
 
+const tmpStepsDir = path.join(root, '.tmp', 'trial-steps');
+fs.mkdirSync(tmpStepsDir, { recursive: true });
+const badUnknownSteps = path.join(tmpStepsDir, 'bad-unknown.json');
+fs.writeFileSync(
+  badUnknownSteps,
+  JSON.stringify({ steps: [{ action: 'notARealAction' }] }, null, 2),
+  'utf8'
+);
+const badClickSteps = path.join(tmpStepsDir, 'bad-click.json');
+fs.writeFileSync(
+  badClickSteps,
+  JSON.stringify({ steps: [{ action: 'click' }] }, null, 2),
+  'utf8'
+);
+
 const lookScript = path.join(root, 'look', 'look.mjs');
 const sampleSteps = path.join(root, 'look', 'steps.sample.json');
 const basicSteps = path.join(root, 'look', 'steps.basic.json');
+const hardenedPageSteps = path.join(root, 'look', 'steps.hardened-page.json');
 
 const cases = [
   {
@@ -94,11 +110,42 @@ const cases = [
     timeout: 60000
   },
   {
+    name: 'sample-built-visible',
+    app: normalBuilt,
+    steps: sampleSteps,
+    expected: 'ok',
+    timeout: 60000,
+    extraArgs: ['--visible']
+  },
+  {
     name: 'faulty-exits',
     app: path.join(root, 'faulty', 'exits'),
     steps: basicSteps,
     expected: 'app_fault',
     timeout: 30000
+  },
+  {
+    name: 'faulty-exits-clean',
+    app: path.join(root, 'faulty', 'exits-clean'),
+    steps: basicSteps,
+    expected: 'app_fault',
+    timeout: 20000
+  },
+  {
+    name: 'faulty-exits-mid-run',
+    app: path.join(root, 'faulty', 'exits-mid-run'),
+    steps: basicSteps,
+    expected: 'app_fault',
+    timeout: 25000,
+    mustMatch: /exit code 42/i
+  },
+  {
+    name: 'faulty-freezes',
+    app: path.join(root, 'faulty', 'freezes'),
+    steps: basicSteps,
+    expected: 'app_fault',
+    timeout: 25000,
+    mustMatch: /stopped responding/i
   },
   {
     name: 'faulty-blank',
@@ -138,11 +185,42 @@ const cases = [
     timeout: 15000
   },
   {
-    name: 'hardened-built',
-    app: hardenedBuilt,
+    name: 'not-electron-exe',
+    app: process.execPath,
     steps: basicSteps,
     expected: 'could_not_check',
-    timeout: 25000
+    timeout: 15000
+  },
+  {
+    name: 'bad-steps-unknown',
+    app: path.join(root, 'sample-app'),
+    steps: badUnknownSteps,
+    expected: 'could_not_check',
+    timeout: 15000,
+    mustMatch: /Step 0/i
+  },
+  {
+    name: 'bad-steps-click',
+    app: path.join(root, 'sample-app'),
+    steps: badClickSteps,
+    expected: 'could_not_check',
+    timeout: 15000,
+    mustMatch: /Step 0/i
+  },
+  {
+    name: 'hardened-built',
+    app: hardenedBuilt,
+    steps: hardenedPageSteps,
+    expected: 'ok',
+    timeout: 45000
+  },
+  {
+    name: 'hardened-built-dialog',
+    app: hardenedBuilt,
+    steps: sampleSteps,
+    expected: 'could_not_check',
+    timeout: 25000,
+    mustMatch: /Step 6 \(mockDialog\)/i
   }
 ];
 
@@ -193,11 +271,15 @@ for (const c of cases) {
   const actual = parsed?.outcome || 'missing_result';
   const expectedCode = c.expected === 'ok' ? 0 : c.expected === 'app_fault' ? 1 : 2;
   const procsLeft = parsed?.processesLeft?.length ?? -1;
-  const match = actual === c.expected && proc.status === expectedCode && procsLeft === 0;
+  const reason = parsed?.reason || proc.stderr.trim().slice(0, 120);
+  const reasonOk = c.mustMatch ? c.mustMatch.test(reason) : true;
+  const match = actual === c.expected && proc.status === expectedCode && procsLeft === 0 && reasonOk;
   if (!match) allMatched = false;
 
   rows.push({
     case: c.name,
+    conn: parsed?.connection || '-',
+    headless: parsed?.headless === false ? 'visible' : 'hidden',
     expected: c.expected,
     actual,
     exit: proc.status,
@@ -205,19 +287,21 @@ for (const c of cases) {
     procsLeft,
     memMB: parsed?.memoryPeakBytes ? (parsed.memoryPeakBytes / (1024 * 1024)).toFixed(1) : '-',
     match: match ? 'PASS' : 'FAIL',
-    reason: parsed?.reason || proc.stderr.trim().slice(0, 120)
+    reason
   });
 
   // Clean per-case userData right after run.
   fs.rmSync(userDataDir, { recursive: true, force: true });
 }
 
+fs.rmSync(tmpStepsDir, { recursive: true, force: true });
+
 console.log('');
-console.log('| Case | Expected | Actual | Exit | Sec | Left | Peak MB | Status | Reason |');
-console.log('|---|---|---|---:|---:|---:|---:|---|---|');
+console.log('| Case | Conn | Mode | Expected | Actual | Exit | Sec | Left | Peak MB | Status | Reason |');
+console.log('|---|---|---|---|---|---:|---:|---:|---:|---|---|');
 for (const r of rows) {
   console.log(
-    `| ${r.case} | ${r.expected} | ${r.actual} | ${r.exit} | ${r.seconds} | ${r.procsLeft} | ${r.memMB} | ${r.match} | ${r.reason.replace(/\|/g, '/')} |`
+    `| ${r.case} | ${r.conn} | ${r.headless} | ${r.expected} | ${r.actual} | ${r.exit} | ${r.seconds} | ${r.procsLeft} | ${r.memMB} | ${r.match} | ${r.reason.replace(/\|/g, '/')} |`
   );
 }
 console.log('');

@@ -119,7 +119,9 @@ jobs:
           $uninstaller = Get-ChildItem -Path $installDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($uninstaller) {
             $swU = [System.Diagnostics.Stopwatch]::StartNew()
-            $uProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S", "_?=$installDir" -Wait -PassThru
+            $uProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S" -Wait -PassThru
+            # The uninstaller copies itself away and goes on from there, so its first process ends early.
+            while ((Test-Path $installDir) -and $swU.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 250 }
             $swU.Stop()
             $installLog += "uninstall_exit=$($uProc.ExitCode)"
             $installLog += "uninstall_seconds=$([math]::Round($swU.Elapsed.TotalSeconds, 2))"
@@ -152,7 +154,11 @@ jobs:
           retention-days: 7
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -269,7 +275,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results-macos
+          name: results-${{ matrix.machine }}
           path: ci-out/
           retention-days: 7
 
@@ -368,7 +374,7 @@ jobs:
           echo "deb_bin=$DEB_BIN" >> ci-out/install.log
 
           mkdir -p ci-out/deb-sandbox ci-out/deb
-          xvfb-run -a node look/look.mjs --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb-sandbox --timeout 45000
+          xvfb-run -a node look/look.mjs --visible --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb-sandbox --timeout 45000
           DEB_SANDBOX_RC=$?
           echo "deb_driver_with_sandbox_exit=$DEB_SANDBOX_RC" >> ci-out/install.log
 
@@ -376,10 +382,14 @@ jobs:
             cp -r ci-out/deb-sandbox/* ci-out/deb/
             DEB_RC=0
           else
-            xvfb-run -a node look/look.mjs --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb --timeout 60000 --no-sandbox
+            xvfb-run -a node look/look.mjs --visible --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb --timeout 60000 --no-sandbox
             DEB_RC=$?
             echo "deb_driver_no_sandbox_exit=$DEB_RC" >> ci-out/install.log
           fi
+
+          mkdir -p ci-out/deb-no-display
+          env -u DISPLAY node look/look.mjs --app "$DEB_BIN" --steps look/steps.sample.json --out ci-out/deb-no-display --timeout 45000
+          echo "deb_driver_hidden_without_display_exit=$?" >> ci-out/install.log
 
           sudo dpkg -r quick-notes >> ci-out/install.log 2>&1
           echo "dpkg_remove_exit=$?" >> ci-out/install.log

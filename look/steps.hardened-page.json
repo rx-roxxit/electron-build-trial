@@ -1,0 +1,18 @@
+{
+  "description": "Page-only steps for checking a hardened Electron build over CDP",
+  "steps": [
+    { "action": "waitForText", "text": "Quick Notes" },
+    { "action": "screenshot", "file": "01-initial.png" },
+    { "action": "type", "role": "textbox", "name": "Note text", "value": "Hardened CDP note" },
+    { "action": "click", "role": "button", "name": "Add" },
+    { "action": "assertText", "text": "Hardened CDP note", "present": true },
+    { "action": "screenshot", "file": "02-note-added.png" },
+    { "action": "click", "role": "button", "name": "About" },
+    { "action": "switchWindow", "title": "About Quick Notes" },
+    { "action": "waitForText", "text": "Saved notes: 1" },
+    { "action": "screenshot", "file": "03-about-window.png" },
+    { "action": "closeWindow" },
+    { "action": "switchWindow", "title": "Quick Notes" },
+    { "action": "close" }
+  ]
+}
